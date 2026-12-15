@@ -1,0 +1,174 @@
+name: Build and Release MPV with Custom Icon
+
+on:
+  schedule:
+    # 每天 UTC 00:00（北京时间 08:00）
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # 1. 获取上游最新 Release 的 Tag
+      - name: Get latest upstream release
+        id: upstream
+        shell: pwsh
+        run: |
+          $headers = @{ "Authorization" = "Bearer ${{ secrets.GITHUB_TOKEN }}" }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers $headers
+          $tag = $rel.tag_name
+          Write-Host "Upstream latest tag: $tag"
+          "latest_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      # 2. 检查本仓库最新 Release 是否已包含该 tag
+      - name: Check if upstream changed
+        id: check
+        shell: pwsh
+        run: |
+          $headers = @{ "Authorization" = "Bearer ${{ secrets.GITHUB_TOKEN }}" }
+          $ourRel = $null
+          try {
+            $ourRel = Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases/latest" -Headers $headers
+          } catch {
+            Write-Host "No previous release found."
+          }
+          $ourName = if ($ourRel) { $ourRel.name } else { "" }
+          if ($ourName -like "*${{ steps.upstream.outputs.latest_tag }}*") {
+            "changed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            Write-Host "上游无变化，跳过构建。"
+          } else {
+            "changed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            Write-Host "上游有更新，开始构建。"
+          }
+
+      # 3. 下载上游三个前缀的资源
+      - name: Download upstream assets
+        if: steps.check.outputs.changed == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          New-Item -ItemType Directory -Force -Path downloads | Out-Null
+
+          $headers = @{ "Authorization" = "Bearer $env:GH_TOKEN" }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/tags/${{ steps.upstream.outputs.latest_tag }}" -Headers $headers
+
+          $prefixes = @("mpv-x86_64-", "mpv-x86_64-v3-", "mpv-aarch64-")
+
+          foreach ($asset in $rel.assets) {
+            $name = $asset.name
+            # 精确排除：mpv-x86_64- 不应匹配 mpv-x86_64-v3-
+            $matched = $false
+            foreach ($p in $prefixes) {
+              if ($name.StartsWith($p)) {
+                # 若是 mpv-x86_64- 前缀但实际是 v3，则跳过（v3 会由 mpv-x86_64-v3- 匹配）
+                if ($p -eq "mpv-x86_64-" -and $name.StartsWith("mpv-x86_64-v3-")) { continue }
+                $matched = $true
+                break
+              }
+            }
+            if (-not $matched) { continue }
+
+            $out = Join-Path "downloads" $name
+            Write-Host "Downloading $name ..."
+            Invoke-WebRequest -Uri $asset.browser_download_url -Headers $headers -OutFile $out
+          }
+          Get-ChildItem downloads | Format-Table Name, Length
+
+      # 4. 安装工具：7-Zip、ImageMagick、rcedit
+      - name: Install tools
+        if: steps.check.outputs.changed == 'true'
+        shell: pwsh
+        run: |
+          # 7-Zip 已预装在 windows-latest 上，确认路径
+          $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
+          if (-not (Test-Path $sevenZip)) {
+            choco install 7zip -y
+            $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
+          }
+          Write-Host "7z: $sevenZip"
+
+          # ImageMagick（用于 PNG -> ICO），windows-latest 通常自带
+          if (-not (Get-Command magick -ErrorAction SilentlyContinue)) {
+            choco install imagemagick -y
+          }
+          magick -version
+
+          # 下载 rcedit
+          New-Item -ItemType Directory -Force -Path tools | Out-Null
+          $rceditUrl = "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe"
+          Invoke-WebRequest -Uri $rceditUrl -OutFile "tools\rcedit.exe"
+          Write-Host "rcedit downloaded."
+
+      # 5. PNG 转 ICO（若已有 mpv-icon.ico 则跳过）
+      - name: Ensure ICO icon
+        if: steps.check.outputs.changed == 'true'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "mpv-icon.ico")) {
+            if (-not (Test-Path "icon.png")) {
+              throw "缺少图标文件：请将 icon.png 或 mpv-icon.ico 放到仓库根目录"
+            }
+            magick icon.png -define icon:auto-resize=256,128,64,48,32,16 mpv-icon.ico
+          }
+          Get-Item mpv-icon.ico | Format-List Name, Length
+
+      # 6. 解压、替换 mpv.exe 图标、重新打包
+      - name: Extract, patch icon, and repack
+        if: steps.check.outputs.changed == 'true'
+        shell: pwsh
+        run: |
+          $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
+          $rcedit = (Resolve-Path "tools\rcedit.exe").Path
+          $ico = (Resolve-Path "mpv-icon.ico").Path
+          New-Item -ItemType Directory -Force -Path output | Out-Null
+
+          Get-ChildItem downloads -File | ForEach-Object {
+            $file = $_.FullName
+            $base = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
+            $tempDir = Join-Path $env:RUNNER_TEMP ("extract_" + [guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+
+            Write-Host "Extracting $($_.Name) ..."
+            & $sevenZip x $file "-o$tempDir" -y | Out-Null
+
+            $mpvExes = Get-ChildItem -Path $tempDir -Recurse -Filter "mpv.exe" -File
+            if ($mpvExes.Count -eq 0) {
+              Write-Warning "未在 $($_.Name) 中找到 mpv.exe"
+            }
+            foreach ($exe in $mpvExes) {
+              Write-Host "Patching icon: $($exe.FullName)"
+              & $rcedit $exe.FullName --set-icon $ico
+              if ($LASTEXITCODE -ne 0) {
+                throw "rcedit 失败: $($exe.FullName)"
+              }
+            }
+
+            # 重新打包为 zip（保持原压缩包内容结构）
+            $outZip = Join-Path "output" ($base + ".zip")
+            Write-Host "Repacking to $outZip ..."
+            Compress-Archive -Path (Join-Path $tempDir "*") -DestinationPath $outZip -Force
+
+            Remove-Item -Recurse -Force $tempDir
+          }
+          Get-ChildItem output | Format-Table Name, Length
+
+      # 7. 发布 Release
+      - name: Create Release
+        if: steps.check.outputs.changed == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: "MPV Custom Icon (${{ steps.upstream.outputs.latest_tag }}) - ${{ github.run_id }}"
+          body: |
+            自动构建，上游版本：`${{ steps.upstream.outputs.latest_tag }}`
+            已替换 `mpv.exe` 图标。
+          files: output/*.zip
