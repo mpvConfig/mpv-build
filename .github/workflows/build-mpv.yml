@@ -2,7 +2,6 @@ name: Build and Release MPV with Custom Icon
 
 on:
   schedule:
-    # 每天 UTC 00:00（北京时间 08:00）
     - cron: '0 0 * * *'
   workflow_dispatch:
 
@@ -17,7 +16,6 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      # 1. 获取上游最新 Release 的 Tag
       - name: Get latest upstream release
         id: upstream
         shell: pwsh
@@ -28,7 +26,6 @@ jobs:
           Write-Host "Upstream latest tag: $tag"
           "latest_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      # 2. 检查本仓库最新 Release 是否已包含该 tag
       - name: Check if upstream changed
         id: check
         shell: pwsh
@@ -49,7 +46,6 @@ jobs:
             Write-Host "上游有更新，开始构建。"
           }
 
-      # 3. 下载上游三个前缀的资源
       - name: Download upstream assets
         if: steps.check.outputs.changed == 'true'
         shell: pwsh
@@ -57,71 +53,66 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           New-Item -ItemType Directory -Force -Path downloads | Out-Null
-
           $headers = @{ "Authorization" = "Bearer $env:GH_TOKEN" }
           $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/tags/${{ steps.upstream.outputs.latest_tag }}" -Headers $headers
-
           $prefixes = @("mpv-x86_64-", "mpv-x86_64-v3-", "mpv-aarch64-")
-
           foreach ($asset in $rel.assets) {
             $name = $asset.name
-            # 精确排除：mpv-x86_64- 不应匹配 mpv-x86_64-v3-
             $matched = $false
             foreach ($p in $prefixes) {
               if ($name.StartsWith($p)) {
-                # 若是 mpv-x86_64- 前缀但实际是 v3，则跳过（v3 会由 mpv-x86_64-v3- 匹配）
                 if ($p -eq "mpv-x86_64-" -and $name.StartsWith("mpv-x86_64-v3-")) { continue }
                 $matched = $true
                 break
               }
             }
             if (-not $matched) { continue }
-
             $out = Join-Path "downloads" $name
             Write-Host "Downloading $name ..."
             Invoke-WebRequest -Uri $asset.browser_download_url -Headers $headers -OutFile $out
           }
           Get-ChildItem downloads | Format-Table Name, Length
 
-      # 4. 安装工具：7-Zip、ImageMagick、rcedit
       - name: Install tools
         if: steps.check.outputs.changed == 'true'
         shell: pwsh
         run: |
-          # 7-Zip 已预装在 windows-latest 上，确认路径
           $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
           if (-not (Test-Path $sevenZip)) {
             choco install 7zip -y
-            $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
           }
-          Write-Host "7z: $sevenZip"
-
-          # ImageMagick（用于 PNG -> ICO），windows-latest 通常自带
           if (-not (Get-Command magick -ErrorAction SilentlyContinue)) {
             choco install imagemagick -y
           }
           magick -version
-
-          # 下载 rcedit
           New-Item -ItemType Directory -Force -Path tools | Out-Null
           $rceditUrl = "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe"
           Invoke-WebRequest -Uri $rceditUrl -OutFile "tools\rcedit.exe"
-          Write-Host "rcedit downloaded."
 
-      # 5. PNG 转 ICO（若已有 mpv-icon.ico 则跳过）
-      - name: Ensure ICO icon
+      # 关键步骤：生成高质量、高分辨率、带透明背景的 ICO
+      - name: Ensure high-quality ICO icon
         if: steps.check.outputs.changed == 'true'
         shell: pwsh
         run: |
-          if (-not (Test-Path "mpv-icon.ico")) {
-            if (-not (Test-Path "icon.png")) {
-              throw "缺少图标文件：请将 icon.png 或 mpv-icon.ico 放到仓库根目录"
-            }
-            magick icon.png -define icon:auto-resize=256,128,64,48,32,16 mpv-icon.ico
+          if (-not (Test-Path "icon.png")) {
+            throw "缺少 icon.png，请把高分辨率图标放到仓库根目录"
+          }
+
+          # 先强制生成 256x256，再将白色背景变透明，最后输出多尺寸 ICO，256 层用 PNG 压缩保证清晰
+          magick "icon.png" -resize 256x256! -alpha on `
+            -fuzz 12% -transparent white `
+            -define icon:auto-resize=256,128,64,48,32,16 `
+            "mpv-icon.ico"
+
+          # 校验：确认存在 256x256 层
+          Write-Host "ICO layers:"
+          magick identify "mpv-icon.ico"
+          $layers = magick identify "mpv-icon.ico"
+          if (-not ($layers -match "256x256")) {
+            throw "ICO 生成异常：未找到 256x256 层"
           }
           Get-Item mpv-icon.ico | Format-List Name, Length
 
-      # 6. 解压、替换 mpv.exe 图标、重新打包
       - name: Extract, patch icon, and repack
         if: steps.check.outputs.changed == 'true'
         shell: pwsh
@@ -152,23 +143,23 @@ jobs:
               }
             }
 
-            # 重新打包为 zip（保持原压缩包内容结构）
             $outZip = Join-Path "output" ($base + ".zip")
-            Write-Host "Repacking to $outZip ..."
             Compress-Archive -Path (Join-Path $tempDir "*") -DestinationPath $outZip -Force
-
             Remove-Item -Recurse -Force $tempDir
           }
           Get-ChildItem output | Format-Table Name, Length
 
-      # 7. 发布 Release
       - name: Create Release
         if: steps.check.outputs.changed == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: "MPV Custom Icon (${{ steps.upstream.outputs.latest_tag }}) - ${{ github.run_id }}"
+          name: "mpv-${{ steps.upstream.outputs.latest_tag }})"
           body: |
-            自动构建，上游版本：`${{ steps.upstream.outputs.latest_tag }}`
-            已替换 `mpv.exe` 图标。
+            - 上游 release 页面 ⇢ https://github.com/zhongfly/mpv-winbuild/releases
+            - 自动构建，上游版本：`${{ steps.upstream.outputs.latest_tag }}`
+            - 已替换 `mpv.exe` 图标，此版本仅替换应用图标，不做任何改动。
+            - Automatic build, upstream version: `${{ steps.upstream.outputs.latest_tag }}`
+            - The icon for `mpv.exe` has been replaced. This version only replaces the application icon and makes no other changes.
+            - Icon: https://mpvconfig.github.io/docs
           files: output/*.zip
