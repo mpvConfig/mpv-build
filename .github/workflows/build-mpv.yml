@@ -22,9 +22,7 @@ jobs:
         run: |
           $headers = @{ "Authorization" = "Bearer ${{ secrets.GITHUB_TOKEN }}" }
           $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers $headers
-          $tag = $rel.tag_name
-          Write-Host "Upstream latest tag: $tag"
-          "latest_tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "latest_tag=$($rel.tag_name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Check if upstream changed
         id: check
@@ -32,18 +30,12 @@ jobs:
         run: |
           $headers = @{ "Authorization" = "Bearer ${{ secrets.GITHUB_TOKEN }}" }
           $ourRel = $null
-          try {
-            $ourRel = Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases/latest" -Headers $headers
-          } catch {
-            Write-Host "No previous release found."
-          }
+          try { $ourRel = Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases/latest" -Headers $headers } catch {}
           $ourName = if ($ourRel) { $ourRel.name } else { "" }
           if ($ourName -like "*${{ steps.upstream.outputs.latest_tag }}*") {
             "changed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-            Write-Host "上游无变化，跳过构建。"
           } else {
             "changed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-            Write-Host "上游有更新，开始构建。"
           }
 
       - name: Download upstream assets
@@ -55,86 +47,23 @@ jobs:
           New-Item -ItemType Directory -Force -Path downloads | Out-Null
           $headers = @{ "Authorization" = "Bearer $env:GH_TOKEN" }
           $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/tags/${{ steps.upstream.outputs.latest_tag }}" -Headers $headers
-          $prefixes = @("mpv-x86_64-", "mpv-x86_64-v3-", "mpv-aarch64-")
           foreach ($asset in $rel.assets) {
-            $name = $asset.name
-            $matched = $false
-            foreach ($p in $prefixes) {
-              if ($name.StartsWith($p)) {
-                if ($p -eq "mpv-x86_64-" -and $name.StartsWith("mpv-x86_64-v3-")) { continue }
-                $matched = $true
-                break
-              }
+            $n = $asset.name
+            $match = ($n.StartsWith("mpv-x86_64-v3-") -or $n.StartsWith("mpv-aarch64-") -or ($n.StartsWith("mpv-x86_64-") -and -not $n.StartsWith("mpv-x86_64-v3-")))
+            if ($match) {
+              Invoke-WebRequest -Uri $asset.browser_download_url -Headers $headers -OutFile (Join-Path "downloads" $n)
             }
-            if (-not $matched) { continue }
-            $out = Join-Path "downloads" $name
-            Write-Host "Downloading $name ..."
-            Invoke-WebRequest -Uri $asset.browser_download_url -Headers $headers -OutFile $out
           }
-          Get-ChildItem downloads | Format-Table Name, Length
 
-      - name: Install tools
+      - name: Install rcedit & 7zip
         if: steps.check.outputs.changed == 'true'
         shell: pwsh
         run: |
-          $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
-          if (-not (Test-Path $sevenZip)) {
-            choco install 7zip -y
-          }
-          if (-not (Get-Command magick -ErrorAction SilentlyContinue)) {
-            choco install imagemagick -y
-          }
-          magick -version
+          if (-not (Test-Path "${env:ProgramFiles}\7-Zip\7z.exe")) { choco install 7zip -y }
           New-Item -ItemType Directory -Force -Path tools | Out-Null
-          $rceditUrl = "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe"
-          Invoke-WebRequest -Uri $rceditUrl -OutFile "tools\rcedit.exe"
+          Invoke-WebRequest -Uri "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe" -OutFile "tools\rcedit.exe"
 
-      # 关键步骤：生成高质量、高分辨率、带透明背景的 ICO
-      - name: Ensure high-quality ICO icon (Python Pillow, 32bpp BMP + 256 PNG)
-        if: steps.check.outputs.changed == 'true'
-        shell: pwsh
-        run: |
-          if (-not (Test-Path "icon.png")) {
-            throw "缺少 icon.png，请把高分辨率图标放到仓库根目录"
-          }
-
-          python -m pip install --quiet pillow
-
-          python -c @"
-          from PIL import Image
-          import sys
-
-          src = Image.open('icon.png').convert('RGBA')
-
-          # 居中裁剪成正方形（避免被强行拉伸变形）
-          w, h = src.size
-          side = min(w, h)
-          left = (w - side) // 2
-          top = (h - side) // 2
-          src = src.crop((left, top, left + side, top + side))
-
-          # 去除四角白色背景 -> 透明（容差处理，只影响边缘接近纯白的像素）
-          px = src.load()
-          for y in range(src.height):
-              for x in range(src.width):
-                  r, g, b, a = px[x, y]
-                  if r > 245 and g > 245 and b > 245:
-                      px[x, y] = (r, g, b, 0)
-
-          # 用 LANCZOS 高质量缩放出多尺寸
-          sizes = [(256,256), (128,128), (64,64), (48,48), (32,32), (24,24), (16,16)]
-          src.resize((256,256), Image.Resampling.LANCZOS).save(
-              'mpv-icon.ico',
-              format='ICO',
-              sizes=sizes
-          )
-          print('ICO generated successfully.')
-          "@
-
-          magick identify "mpv-icon.ico"
-          Get-Item mpv-icon.ico | Format-List Name, Length
-
-      - name: Extract, patch icon, and repack to 7z
+      - name: Patch and repack
         if: steps.check.outputs.changed == 'true'
         shell: pwsh
         run: |
@@ -144,39 +73,22 @@ jobs:
           New-Item -ItemType Directory -Force -Path output | Out-Null
 
           Get-ChildItem downloads -File | ForEach-Object {
-            $file = $_.FullName
             $base = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
             $tempDir = Join-Path $env:RUNNER_TEMP ("extract_" + [guid]::NewGuid().ToString("N"))
             New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+            & $sevenZip x $_.FullName "-o$tempDir" -y | Out-Null
 
-            Write-Host "Extracting $($_.Name) ..."
-            & $sevenZip x $file "-o$tempDir" -y | Out-Null
-
-            $mpvExes = Get-ChildItem -Path $tempDir -Recurse -Filter "mpv.exe" -File
-            if ($mpvExes.Count -eq 0) {
-              Write-Warning "未在 $($_.Name) 中找到 mpv.exe"
-            }
-            foreach ($exe in $mpvExes) {
-              Write-Host "Patching icon: $($exe.FullName)"
-              & $rcedit $exe.FullName --set-icon $ico
-              if ($LASTEXITCODE -ne 0) {
-                throw "rcedit 失败: $($exe.FullName)"
-              }
+            Get-ChildItem -Path $tempDir -Recurse -Filter "mpv.exe" -File | ForEach-Object {
+              & $rcedit $_.FullName --set-icon $ico
+              if ($LASTEXITCODE -ne 0) { throw "rcedit failed: $($_.FullName)" }
             }
 
-            # 打包为 .7z：使用绝对路径列表，关闭头部压缩，降低压缩级别，避免破坏 PE 资源结构
             $out7z = Join-Path (Resolve-Path "output").Path ($base + ".7z")
-            Write-Host "Repacking to $out7z ..."
-
-            $items = Get-ChildItem -Path $tempDir | ForEach-Object { $_.FullName }
-            & $sevenZip a -t7z $out7z @items -mx=5 -mhc=off | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-              throw "7z 打包失败: $out7z"
-            }
-
+            Push-Location $tempDir
+            & $sevenZip a -t7z $out7z "." -mx=0 | Out-Null
+            Pop-Location
             Remove-Item -Recurse -Force $tempDir
           }
-          Get-ChildItem output | Format-Table Name, Length
 
       - name: Create Release
         if: steps.check.outputs.changed == 'true'
@@ -187,13 +99,4 @@ jobs:
           body: |
             - 自动构建，上游版本 ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
             - 已替换 `mpv.exe` 图标，此版本仅替换应用图标，不做任何改动。
-            - Automatic build, upstream version ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
-            - The icon for `mpv.exe` has been replaced. This version only replaces the application icon and makes no other changes.
-            - Icon: https://mpvconfig.github.io/docs
-
-            > [!TIP]
-            >
-            > **x86_64**: for 64 bit system
-            > **x86_64-v3**: for 64 bit system with cpu not older than Intel Haswell or AMD Excavator
-            > **aarch64**: for ARM64(aarch64)
           files: output/*.7z
