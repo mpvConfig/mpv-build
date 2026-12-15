@@ -2,7 +2,7 @@ name: Build and Release MPV with Custom Icon
 
 on:
   schedule:
-    - cron: '0 0 * * *'
+    - cron: "0 0 * * *"
   workflow_dispatch:
 
 permissions:
@@ -205,13 +205,18 @@ jobs:
         if: steps.check.outputs.changed == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
+          tag_name: ${{ steps.upstream.outputs.latest_tag }}
           name: "mpv-${{ steps.upstream.outputs.latest_tag }}"
           body: |
-            - 上游 release 页面 ⇢ https://github.com/zhongfly/mpv-winbuild/releases
-            - 自动构建，上游版本：`${{ steps.upstream.outputs.latest_tag }}`
+            - 自动构建，上游版本 ⇢ https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }}
             - 已替换 `mpv.exe` 图标，此版本仅替换应用图标，不做任何改动。
-            - Automatic build, upstream version: `${{ steps.upstream.outputs.latest_tag }}`
+            - Automatic build, upstream version ⇢ https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }}
             - The icon for `mpv.exe` has been replaced. This version only replaces the application icon and makes no other changes.
             - Icon: https://mpvconfig.github.io/docs
+
+            > [!TIP]
+            >
+            > **x86_64**: for 64 bit system
+            > **x86_64-v3**: for 64 bit system with cpu not older than Intel Haswell or AMD Excavator
+            > **aarch64**: for ARM64(aarch64)
           files: output/*.zip
