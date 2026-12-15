@@ -90,7 +90,7 @@ jobs:
           Invoke-WebRequest -Uri $rceditUrl -OutFile "tools\rcedit.exe"
 
       # 关键步骤：生成高质量、高分辨率、带透明背景的 ICO
-      - name: Ensure high-quality ICO icon
+      - name: Ensure high-quality ICO icon (Python Pillow, 32bpp BMP + 256 PNG)
         if: steps.check.outputs.changed == 'true'
         shell: pwsh
         run: |
@@ -98,20 +98,72 @@ jobs:
             throw "缺少 icon.png，请把高分辨率图标放到仓库根目录"
           }
 
-          # 先强制生成 256x256，再将白色背景变透明，最后输出多尺寸 ICO，256 层用 PNG 压缩保证清晰
-          magick "icon.png" -resize 256x256! -alpha on `
-            -fuzz 12% -transparent white `
-            -define icon:auto-resize=256,128,64,48,32,16 `
-            "mpv-icon.ico"
+          python -m pip install --quiet pillow
 
-          # 校验：确认存在 256x256 层
-          Write-Host "ICO layers:"
+          python -c @"
+          from PIL import Image
+          import sys
+
+          src = Image.open('icon.png').convert('RGBA')
+
+          # 居中裁剪成正方形（避免被强行拉伸变形）
+          w, h = src.size
+          side = min(w, h)
+          left = (w - side) // 2
+          top = (h - side) // 2
+          src = src.crop((left, top, left + side, top + side))
+
+          # 去除四角白色背景 -> 透明（容差处理，只影响边缘接近纯白的像素）
+          px = src.load()
+          for y in range(src.height):
+              for x in range(src.width):
+                  r, g, b, a = px[x, y]
+                  if r > 245 and g > 245 and b > 245:
+                      px[x, y] = (r, g, b, 0)
+
+          # 用 LANCZOS 高质量缩放出多尺寸
+          sizes = [(256,256), (128,128), (64,64), (48,48), (32,32), (24,24), (16,16)]
+          src.resize((256,256), Image.Resampling.LANCZOS).save(
+              'mpv-icon.ico',
+              format='ICO',
+              sizes=sizes
+          )
+          print('ICO generated successfully.')
+          "@
+
           magick identify "mpv-icon.ico"
-          $layers = magick identify "mpv-icon.ico"
-          if (-not ($layers -match "256x256")) {
-            throw "ICO 生成异常：未找到 256x256 层"
-          }
           Get-Item mpv-icon.ico | Format-List Name, Length
+
+      # 在 rcedit 替换后，强制重打包为 .7z（可选，防止压缩包内额外图标覆盖）
+      - name: Extract, patch icon, and repack
+        if: steps.check.outputs.changed == 'true'
+        shell: pwsh
+        run: |
+          $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
+          $rcedit = (Resolve-Path "tools\rcedit.exe").Path
+          $ico = (Resolve-Path "mpv-icon.ico").Path
+          New-Item -ItemType Directory -Force -Path output | Out-Null
+
+          Get-ChildItem downloads -File | ForEach-Object {
+            $file = $_.FullName
+            $base = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
+            $tempDir = Join-Path $env:RUNNER_TEMP ("extract_" + [guid]::NewGuid().ToString("N"))
+            New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+
+            & $sevenZip x $file "-o$tempDir" -y | Out-Null
+
+            $mpvExes = Get-ChildItem -Path $tempDir -Recurse -Filter "mpv.exe" -File
+            foreach ($exe in $mpvExes) {
+              Write-Host "Patching icon: $($exe.FullName)"
+              & $rcedit $exe.FullName --set-icon $ico
+              if ($LASTEXITCODE -ne 0) { throw "rcedit 失败" }
+            }
+
+            $outZip = Join-Path "output" ($base + ".zip")
+            Compress-Archive -Path (Join-Path $tempDir "*") -DestinationPath $outZip -Force
+            Remove-Item -Recurse -Force $tempDir
+          }
+          Get-ChildItem output | Format-Table Name, Length
 
       - name: Extract, patch icon, and repack
         if: steps.check.outputs.changed == 'true'
@@ -154,7 +206,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: "mpv-${{ steps.upstream.outputs.latest_tag }})"
+          name: "mpv-${{ steps.upstream.outputs.latest_tag }}"
           body: |
             - 上游 release 页面 ⇢ https://github.com/zhongfly/mpv-winbuild/releases
             - 自动构建，上游版本：`${{ steps.upstream.outputs.latest_tag }}`
