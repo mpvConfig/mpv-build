@@ -164,16 +164,15 @@ jobs:
               }
             }
 
-            # 打包为 .7z，进入解压目录打包以保持内部结构一致
+            # 打包为 .7z：使用绝对路径列表，关闭头部压缩，降低压缩级别，避免破坏 PE 资源结构
             $out7z = Join-Path (Resolve-Path "output").Path ($base + ".7z")
             Write-Host "Repacking to $out7z ..."
-            Push-Location $tempDir
-            & $sevenZip a -t7z $out7z "*" -mx=9 | Out-Null
+
+            $items = Get-ChildItem -Path $tempDir | ForEach-Object { $_.FullName }
+            & $sevenZip a -t7z $out7z @items -mx=5 -mhc=off | Out-Null
             if ($LASTEXITCODE -ne 0) {
-              Pop-Location
               throw "7z 打包失败: $out7z"
             }
-            Pop-Location
 
             Remove-Item -Recurse -Force $tempDir
           }
