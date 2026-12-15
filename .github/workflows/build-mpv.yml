@@ -134,38 +134,7 @@ jobs:
           magick identify "mpv-icon.ico"
           Get-Item mpv-icon.ico | Format-List Name, Length
 
-      # 在 rcedit 替换后，强制重打包为 .7z（可选，防止压缩包内额外图标覆盖）
-      - name: Extract, patch icon, and repack
-        if: steps.check.outputs.changed == 'true'
-        shell: pwsh
-        run: |
-          $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
-          $rcedit = (Resolve-Path "tools\rcedit.exe").Path
-          $ico = (Resolve-Path "mpv-icon.ico").Path
-          New-Item -ItemType Directory -Force -Path output | Out-Null
-
-          Get-ChildItem downloads -File | ForEach-Object {
-            $file = $_.FullName
-            $base = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
-            $tempDir = Join-Path $env:RUNNER_TEMP ("extract_" + [guid]::NewGuid().ToString("N"))
-            New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
-
-            & $sevenZip x $file "-o$tempDir" -y | Out-Null
-
-            $mpvExes = Get-ChildItem -Path $tempDir -Recurse -Filter "mpv.exe" -File
-            foreach ($exe in $mpvExes) {
-              Write-Host "Patching icon: $($exe.FullName)"
-              & $rcedit $exe.FullName --set-icon $ico
-              if ($LASTEXITCODE -ne 0) { throw "rcedit 失败" }
-            }
-
-            $outZip = Join-Path "output" ($base + ".zip")
-            Compress-Archive -Path (Join-Path $tempDir "*") -DestinationPath $outZip -Force
-            Remove-Item -Recurse -Force $tempDir
-          }
-          Get-ChildItem output | Format-Table Name, Length
-
-      - name: Extract, patch icon, and repack
+      - name: Extract, patch icon, and repack to 7z
         if: steps.check.outputs.changed == 'true'
         shell: pwsh
         run: |
@@ -195,8 +164,17 @@ jobs:
               }
             }
 
-            $outZip = Join-Path "output" ($base + ".zip")
-            Compress-Archive -Path (Join-Path $tempDir "*") -DestinationPath $outZip -Force
+            # 打包为 .7z，进入解压目录打包以保持内部结构一致
+            $out7z = Join-Path (Resolve-Path "output").Path ($base + ".7z")
+            Write-Host "Repacking to $out7z ..."
+            Push-Location $tempDir
+            & $sevenZip a -t7z $out7z "*" -mx=9 | Out-Null
+            if ($LASTEXITCODE -ne 0) {
+              Pop-Location
+              throw "7z 打包失败: $out7z"
+            }
+            Pop-Location
+
             Remove-Item -Recurse -Force $tempDir
           }
           Get-ChildItem output | Format-Table Name, Length
@@ -208,9 +186,9 @@ jobs:
           tag_name: ${{ steps.upstream.outputs.latest_tag }}
           name: "mpv-${{ steps.upstream.outputs.latest_tag }}"
           body: |
-            - 自动构建，上游版本 ⇢ https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }}
+            - 自动构建，上游版本 ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
             - 已替换 `mpv.exe` 图标，此版本仅替换应用图标，不做任何改动。
-            - Automatic build, upstream version ⇢ https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }}
+            - Automatic build, upstream version ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
             - The icon for `mpv.exe` has been replaced. This version only replaces the application icon and makes no other changes.
             - Icon: https://mpvconfig.github.io/docs
 
@@ -219,4 +197,4 @@ jobs:
             > **x86_64**: for 64 bit system
             > **x86_64-v3**: for 64 bit system with cpu not older than Intel Haswell or AMD Excavator
             > **aarch64**: for ARM64(aarch64)
-          files: output/*.zip
+          files: output/*.7z
