@@ -89,29 +89,12 @@ jobs:
 
             Get-ChildItem -Path $tempDir -Recurse -Filter "mpv.exe" -File | ForEach-Object {
               $exe = $_.FullName
-              Write-Host "Patching icon via ResourceHacker: $exe"
+              Write-Host "Replacing ICONGROUP,IDI_ICON1,1033 in: $exe"
 
-              # 导出资源列表，探测原始 ICONGROUP 的 ID
-              $rcFile = Join-Path $env:RUNNER_TEMP ("res_" + [guid]::NewGuid().ToString("N") + ".rc")
-              & $rh -open $exe -save $rcFile -action extract -mask "ICONGROUP,," -log CON | Out-Null
+              # 直接覆盖原生图标组 IDI_ICON1 (语言 1033)，不删除任何资源，自动重建内部 ICON 资源
+              & $rh -open $exe -save $exe -action addoverwrite -res $ico -mask "ICONGROUP,IDI_ICON1,1033" -log CON | Out-Null
 
-              $groupIds = @()
-              if (Test-Path $rcFile) {
-                $content = Get-Content $rcFile -Raw -ErrorAction SilentlyContinue
-                $matches = [regex]::Matches($content, '(?m)^\s*([A-Za-z0-9_]+)\s+ICONGROUP')
-                foreach ($m in $matches) { $groupIds += $m.Groups[1].Value }
-                Remove-Item $rcFile -Force -ErrorAction SilentlyContinue
-              }
-
-              if ($groupIds.Count -eq 0) {
-                # 找不到原组 ID 时直接覆盖 1（通常 mpv 主图标组就是 1 或 101）
-                & $rh -open $exe -save $exe -action addoverwrite -res $ico -mask "ICONGROUP,1," -log CON | Out-Null
-              } else {
-                foreach ($id in ($groupIds | Select-Object -Unique)) {
-                  & $rh -open $exe -save $exe -action addoverwrite -res $ico -mask "ICONGROUP,$id," -log CON | Out-Null
-                }
-              }
-
+              # 验证退出码
               if ($LASTEXITCODE -ne 0) { throw "ResourceHacker failed: $exe" }
             }
 
