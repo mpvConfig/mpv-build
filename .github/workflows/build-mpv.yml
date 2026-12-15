@@ -24,6 +24,13 @@ jobs:
           $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers $headers
           "latest_tag=$($rel.tag_name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
+      - name: Set build date
+        id: date
+        shell: pwsh
+        run: |
+          $today = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
+          "today=$today" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Check if upstream changed
         id: check
         shell: pwsh
@@ -55,20 +62,23 @@ jobs:
             }
           }
 
-      - name: Install rcedit & 7zip
+      - name: Install ResourceHacker & 7zip
         if: steps.check.outputs.changed == 'true'
         shell: pwsh
         run: |
           if (-not (Test-Path "${env:ProgramFiles}\7-Zip\7z.exe")) { choco install 7zip -y }
           New-Item -ItemType Directory -Force -Path tools | Out-Null
-          Invoke-WebRequest -Uri "https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe" -OutFile "tools\rcedit.exe"
+          $rhUrl = "https://www.angusj.com/resourcehacker/resource_hacker.zip"
+          Invoke-WebRequest -Uri $rhUrl -OutFile "tools\resource_hacker.zip"
+          Expand-Archive -Path "tools\resource_hacker.zip" -DestinationPath "tools\rh" -Force
+          Get-ChildItem tools\rh
 
-      - name: Patch and repack
+      - name: Patch icon and repack
         if: steps.check.outputs.changed == 'true'
         shell: pwsh
         run: |
           $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
-          $rcedit = (Resolve-Path "tools\rcedit.exe").Path
+          $rh = (Get-ChildItem "tools\rh" -Recurse -Filter "ResourceHacker.exe" | Select-Object -First 1).FullName
           $ico = (Resolve-Path "mpv-icon.ico").Path
           New-Item -ItemType Directory -Force -Path output | Out-Null
 
@@ -79,13 +89,43 @@ jobs:
             & $sevenZip x $_.FullName "-o$tempDir" -y | Out-Null
 
             Get-ChildItem -Path $tempDir -Recurse -Filter "mpv.exe" -File | ForEach-Object {
-              & $rcedit $_.FullName --set-icon $ico
-              if ($LASTEXITCODE -ne 0) { throw "rcedit failed: $($_.FullName)" }
+              $exe = $_.FullName
+              Write-Host "Patching icon via ResourceHacker: $exe"
+
+              # 先导出资源列表，探测原始 ICONGROUP 的 ID
+              $rcFile = Join-Path $env:RUNNER_TEMP ("res_" + [guid]::NewGuid().ToString("N") + ".rc")
+              & $rh -open $exe -save $rcFile -action extract -mask "ICONGROUP,," -log CON | Out-Null
+
+              $groupIds = @()
+              if (Test-Path $rcFile) {
+                $content = Get-Content $rcFile -Raw -ErrorAction SilentlyContinue
+                # 匹配形如: 1 ICONGROUP ... 或 MAINICON ICONGROUP ...
+                $matches = [regex]::Matches($content, '(?m)^\s*([A-Za-z0-9_]+)\s+ICONGROUP')
+                foreach ($m in $matches) {
+                  $groupIds += $m.Groups[1].Value
+                }
+                Remove-Item $rcFile -Force -ErrorAction SilentlyContinue
+              }
+
+              if ($groupIds.Count -eq 0) {
+                # 找不到则默认删除所有 ICONGROUP，并用 1 作为新组 ID
+                Write-Host "未探测到 ICONGROUP，使用默认 ID 1"
+                & $rh -open $exe -save $exe -action delete -mask "ICONGROUP,," -log CON | Out-Null
+                & $rh -open $exe -save $exe -action addoverwrite -res $ico -mask "ICONGROUP,1," -log CON | Out-Null
+              } else {
+                # 删除所有旧图标组，再按原 ID 添加（通常就一个）
+                & $rh -open $exe -save $exe -action delete -mask "ICONGROUP,," -log CON | Out-Null
+                foreach ($id in ($groupIds | Select-Object -Unique)) {
+                  & $rh -open $exe -save $exe -action addoverwrite -res $ico -mask "ICONGROUP,$id," -log CON | Out-Null
+                }
+              }
+
+              if ($LASTEXITCODE -ne 0) { throw "ResourceHacker failed: $exe" }
             }
 
             $out7z = Join-Path (Resolve-Path "output").Path ($base + ".7z")
             Push-Location $tempDir
-            & $sevenZip a -t7z $out7z "." -mx=0 | Out-Null
+            & $sevenZip a -t7z $out7z "." -mx=9 | Out-Null
             Pop-Location
             Remove-Item -Recurse -Force $tempDir
           }
@@ -99,4 +139,13 @@ jobs:
           body: |
             - 自动构建，上游版本 ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
             - 已替换 `mpv.exe` 图标，此版本仅替换应用图标，不做任何改动。
+            - Automatic build, upstream version ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
+            - The icon for `mpv.exe` has been replaced. This version only replaces the application icon and makes no other changes.
+            - Icon: https://mpvconfig.github.io/docs
+
+            > [!TIP]
+            >
+            > **x86_64**: for 64 bit system
+            > **x86_64-v3**: for 64 bit system with cpu not older than Intel Haswell or AMD Excavator
+            > **aarch64**: for ARM64(aarch64)
           files: output/*.7z
