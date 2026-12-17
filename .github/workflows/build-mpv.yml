@@ -81,6 +81,10 @@ jobs:
           $ico = (Resolve-Path "mpv-icon.ico").Path
           New-Item -ItemType Directory -Force -Path output | Out-Null
 
+          # 下载 yt-dlp.exe（只下载一次，后续复用）
+          $ytDlp = Join-Path $env:RUNNER_TEMP "yt-dlp.exe"
+          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile $ytDlp
+
           Get-ChildItem downloads -File | ForEach-Object {
             $base = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
             $tempDir = Join-Path $env:RUNNER_TEMP ("extract_" + [guid]::NewGuid().ToString("N"))
@@ -96,6 +100,10 @@ jobs:
 
               # 验证退出码
               if ($LASTEXITCODE -ne 0) { throw "ResourceHacker failed: $exe" }
+
+              # 将 yt-dlp.exe 放到 mpv.exe 同目录
+              Copy-Item -Path $ytDlp -Destination (Join-Path $_.DirectoryName "yt-dlp.exe") -Force
+              Write-Host "Copied yt-dlp.exe to: $($_.DirectoryName)"
             }
 
             $out7z = Join-Path (Resolve-Path "output").Path ($base + ".7z")
@@ -113,9 +121,9 @@ jobs:
           name: "mpv-${{ steps.upstream.outputs.latest_tag }}"
           body: |
             - 自动构建，上游版本 ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
-            - 已替换 `mpv.exe` 图标，此版本仅替换应用图标，不做任何改动。
+            - 已替换 `mpv.exe` 图标，此版本仅替换应用图标并增加最新版 [`yt-dlp`](https://github.com/yt-dlp/yt-dlp/releases/latest)(用于播放网页视频)，不做任何改动。
             - Automatic build, upstream version ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
-            - The icon for `mpv.exe` has been replaced. This version only replaces the application icon and makes no other changes.
+            - The icon for `mpv.exe` has been replaced. This version only replaces the application icon and adds the latest version [`yt-dlp`](https://github.com/yt-dlp/yt-dlp/releases/latest) (for playing web videos), without making any other changes.
             - Icon: https://mpvconfig.github.io/docs
 
             > [!TIP]
