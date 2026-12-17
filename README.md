@@ -1,13 +1,15 @@
 <div align="center">
-<h1 align="center">自动构建更换 mpv 应用图标</h1>
+<h1 align="center">自动构建更换mpv播放器图标</h1>
 <p align="center">Automatically build and change the mpv player icon</p>
   <img alt="mpv" width="120" src="https://mpvconfig.github.io/images/logo-main.svg">
 </div>
 
 > [!TIP]
 >
-> 每日自动检测自动构建出产物  
-> 取自上游 https://github.com/zhongfly/mpv-winbuild
+> 每日(UTC 00:00 运行一次)自动检测自动构建出产物  
+> 每月自动清理旧发行版本，仅保留最近30条。   
+> 取自上游 https://github.com/zhongfly/mpv-winbuild   
+
 
 ### 简介
 
