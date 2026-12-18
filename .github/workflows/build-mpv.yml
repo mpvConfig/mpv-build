@@ -145,9 +145,3 @@ jobs:
             > **x86_64-v3**: for 64 bit system with cpu not older than Intel Haswell or AMD Excavator
             > **aarch64**: for ARM64(aarch64)
           files: output/*.7z
-
-      - name: Keep workflow alive
-        uses: gautamkrishnar/keepalive-workflow@v2
-        with:
-          use_api: true
-          workflow_id: build-mpv.yml
