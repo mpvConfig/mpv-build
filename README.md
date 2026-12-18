@@ -6,10 +6,9 @@
 
 > [!TIP]
 >
-> 每日(UTC 00:00 运行一次)自动检测自动构建出产物  
-> 每月自动清理旧发行版本，仅保留最近30条。   
-> 取自上游 https://github.com/zhongfly/mpv-winbuild   
-
+> 每3个小时运行一次，自动检测自动构建出产物  
+> 每月自动清理旧发行版本，仅保留最近30条。  
+> 取自上游 https://github.com/zhongfly/mpv-winbuild
 
 ### 简介
 
