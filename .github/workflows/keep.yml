@@ -9,8 +9,18 @@ jobs:
   keepalive:
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      actions: write
     steps:
-      - uses: gautamkrishnar/keepalive-workflow@v2
-        with:
-          use_api: true
+      - name: Re-enable scheduled workflows
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh api "repos/${{ github.repository }}/actions/workflows" --paginate \
+            --jq '.workflows[] | [.id, .state, .path] | @tsv' |
+          while IFS=$'\t' read -r workflow_id workflow_state workflow_path; do
+            if [ "$workflow_state" != "disabled_manually" ]; then
+              gh api --method PUT \
+                "repos/${{ github.repository }}/actions/workflows/${workflow_id}/enable"
+              echo "Enabled: ${workflow_path}"
+            fi
+          done
