@@ -2,7 +2,7 @@ name: Keepalive
 
 on:
   schedule:
-    - cron: "0 0 * * 1" # 每周一 UTC 00:00
+    - cron: "0 0 1,15 * *" # 每月的 1 日和 15 日 UTC 时间 00:00 触发
   workflow_dispatch:
 
 jobs:

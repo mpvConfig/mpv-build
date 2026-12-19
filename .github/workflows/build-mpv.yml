@@ -31,7 +31,7 @@ jobs:
           $headers = @{ "Authorization" = "Bearer ${{ secrets.GITHUB_TOKEN }}" }
           $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/tags/${{ steps.upstream.outputs.latest_tag }}" -Headers $headers
           $sha = ""
-          if ($rel.body -match 'MPV Git commit:\s*mpv-player/mpv@([a-f0-9]+)') {
+          if ($rel.body -match 'mpv-player/mpv/commit/([a-f0-9]{7,40})') {
             $sha = $Matches[1]
           }
           "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
@@ -133,10 +133,10 @@ jobs:
           name: "mpv-${{ steps.upstream.outputs.latest_tag }}"
           body: |
             - 自动构建，上游版本 ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
-            - 已替换 `mpv.exe` 图标，此版本仅替换应用图标并增加最新版 [`yt-dlp`](https://github.com/yt-dlp/yt-dlp/releases/latest)(用于播放网页视频)，不做任何改动。
+            已替换 `mpv.exe` 图标，此版本仅替换应用图标并增加最新版 [`yt-dlp`](https://github.com/yt-dlp/yt-dlp/releases/latest)(用于播放网页视频)，不做任何改动。
             - Automatic build, upstream version ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
-            - The icon for `mpv.exe` has been replaced. This version only replaces the application icon and adds the latest version [`yt-dlp`](https://github.com/yt-dlp/yt-dlp/releases/latest) (for playing web videos), without making any other changes.
-            - Icon: https://mpvconfig.github.io/docs
+            The icon for `mpv.exe` has been replaced. This version only replaces the application icon and adds the latest version [`yt-dlp`](https://github.com/yt-dlp/yt-dlp/releases/latest) (for playing web videos), without making any other changes.
+            Icon: https://mpvconfig.github.io/docs
             - **MPV Git commit**: https://github.com/mpv-player/mpv/commit/${{ steps.mpvcommit.outputs.sha }}
 
             > [!TIP]
