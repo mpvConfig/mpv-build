@@ -2,38 +2,91 @@ name: Build and Release MPV with Custom Icon
 
 on:
   schedule:
-    - cron: "17 */3 * * *"
+    - cron: "38 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
+  # 第一阶段：Ubuntu 轻量检查上游版本
+  check-upstream:
+    runs-on: ubuntu-latest
+    outputs:
+      latest_tag: ${{ steps.check.outputs.latest_tag }}
+      changed: ${{ steps.check.outputs.changed }}
+
+    steps:
+      - name: Check latest upstream release
+        id: check
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # 获取上游最新正式 Release
+          upstream_release="$(gh api repos/zhongfly/mpv-winbuild/releases/latest)"
+          upstream_tag="$(jq -r '.tag_name' <<< "$upstream_release")"
+
+          if [[ -z "$upstream_tag" || "$upstream_tag" == "null" ]]; then
+            echo "无法获取上游最新 Release Tag"
+            exit 1
+          fi
+
+          # 获取自己仓库最新 Release
+          our_release="$(gh api "repos/${REPOSITORY}/releases/latest" 2>/dev/null || true)"
+
+          if [[ -n "$our_release" ]]; then
+            our_release_name="$(jq -r '.name // empty' <<< "$our_release")"
+          else
+            our_release_name=""
+          fi
+
+          echo "上游最新 Tag: $upstream_tag"
+          echo "自己的 Release 名称: ${our_release_name:-无}"
+
+          # 保留原来的模糊匹配逻辑
+          if [[ "$our_release_name" == *"$upstream_tag"* ]]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "版本没有变化，跳过 Windows 构建。"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "发现新版本，准备启动 Windows 构建。"
+          fi
+
+          echo "latest_tag=$upstream_tag" >> "$GITHUB_OUTPUT"
+
+  # 第二阶段：发现新版本后才启动 Windows 构建
   build-and-release:
+    needs: check-upstream
+    if: needs.check-upstream.outputs.changed == 'true'
     runs-on: windows-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Get latest upstream release
-        id: upstream
-        shell: pwsh
-        run: |
-          $headers = @{ "Authorization" = "Bearer ${{ secrets.GITHUB_TOKEN }}" }
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers $headers
-          "latest_tag=$($rel.tag_name)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-
       - name: Extract mpv commit from upstream release
         id: mpvcommit
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_TAG: ${{ needs.check-upstream.outputs.latest_tag }}
         run: |
-          $headers = @{ "Authorization" = "Bearer ${{ secrets.GITHUB_TOKEN }}" }
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/tags/${{ steps.upstream.outputs.latest_tag }}" -Headers $headers
+          $headers = @{ "Authorization" = "Bearer $env:GH_TOKEN" }
+
+          $uri = "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/tags/$([uri]::EscapeDataString($env:UPSTREAM_TAG))"
+
+          $rel = Invoke-RestMethod -Uri $uri -Headers $headers
+
           $sha = ""
+
           if ($rel.body -match 'mpv-player/mpv/commit/([a-f0-9]{7,40})') {
             $sha = $Matches[1]
           }
+
           "sha=$sha" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - name: Set build date
@@ -43,98 +96,143 @@ jobs:
           $today = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd")
           "today=$today" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
-      - name: Check if upstream changed
-        id: check
-        shell: pwsh
-        run: |
-          $headers = @{ "Authorization" = "Bearer ${{ secrets.GITHUB_TOKEN }}" }
-          $ourRel = $null
-          try { $ourRel = Invoke-RestMethod -Uri "https://api.github.com/repos/${{ github.repository }}/releases/latest" -Headers $headers } catch {}
-          $ourName = if ($ourRel) { $ourRel.name } else { "" }
-          if ($ourName -like "*${{ steps.upstream.outputs.latest_tag }}*") {
-            "changed=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          } else {
-            "changed=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          }
-
       - name: Download upstream assets
-        if: steps.check.outputs.changed == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM_TAG: ${{ needs.check-upstream.outputs.latest_tag }}
         run: |
           New-Item -ItemType Directory -Force -Path downloads | Out-Null
+
           $headers = @{ "Authorization" = "Bearer $env:GH_TOKEN" }
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/tags/${{ steps.upstream.outputs.latest_tag }}" -Headers $headers
+
+          $uri = "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/tags/$([uri]::EscapeDataString($env:UPSTREAM_TAG))"
+
+          $rel = Invoke-RestMethod -Uri $uri -Headers $headers
+
           foreach ($asset in $rel.assets) {
             $n = $asset.name
-            $match = ($n.StartsWith("mpv-x86_64-v3-") -or $n.StartsWith("mpv-aarch64-") -or ($n.StartsWith("mpv-x86_64-") -and -not $n.StartsWith("mpv-x86_64-v3-")))
+
+            $match = (
+              $n.StartsWith("mpv-x86_64-v3-") -or
+              $n.StartsWith("mpv-aarch64-") -or
+              (
+                $n.StartsWith("mpv-x86_64-") -and
+                -not $n.StartsWith("mpv-x86_64-v3-")
+              )
+            )
+
             if ($match) {
-              Invoke-WebRequest -Uri $asset.browser_download_url -Headers $headers -OutFile (Join-Path "downloads" $n)
+              Invoke-WebRequest `
+                -Uri $asset.browser_download_url `
+                -Headers $headers `
+                -OutFile (Join-Path "downloads" $n)
             }
           }
 
       - name: Install ResourceHacker & 7zip
-        if: steps.check.outputs.changed == 'true'
         shell: pwsh
         run: |
-          if (-not (Test-Path "${env:ProgramFiles}\7-Zip\7z.exe")) { choco install 7zip -y }
+          if (-not (Test-Path "${env:ProgramFiles}\7-Zip\7z.exe")) {
+            choco install 7zip -y
+          }
+
           New-Item -ItemType Directory -Force -Path tools | Out-Null
+
           $rhUrl = "https://www.angusj.com/resourcehacker/resource_hacker.zip"
-          Invoke-WebRequest -Uri $rhUrl -OutFile "tools\resource_hacker.zip"
-          Expand-Archive -Path "tools\resource_hacker.zip" -DestinationPath "tools\rh" -Force
+
+          Invoke-WebRequest `
+            -Uri $rhUrl `
+            -OutFile "tools\resource_hacker.zip"
+
+          Expand-Archive `
+            -Path "tools\resource_hacker.zip" `
+            -DestinationPath "tools\rh" `
+            -Force
 
       - name: Patch icon and repack
-        if: steps.check.outputs.changed == 'true'
         shell: pwsh
         run: |
           $sevenZip = "${env:ProgramFiles}\7-Zip\7z.exe"
-          $rh = (Get-ChildItem "tools\rh" -Recurse -Filter "ResourceHacker.exe" | Select-Object -First 1).FullName
+
+          $rh = (
+            Get-ChildItem "tools\rh" -Recurse -Filter "ResourceHacker.exe" |
+            Select-Object -First 1
+          ).FullName
+
           $ico = (Resolve-Path "mpv-icon.ico").Path
+
           New-Item -ItemType Directory -Force -Path output | Out-Null
 
-          # 下载 yt-dlp.exe（只下载一次，后续复用）
+          # 下载最新版 yt-dlp.exe，只下载一次
           $ytDlp = Join-Path $env:RUNNER_TEMP "yt-dlp.exe"
-          Invoke-WebRequest -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" -OutFile $ytDlp
+
+          Invoke-WebRequest `
+            -Uri "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe" `
+            -OutFile $ytDlp
 
           Get-ChildItem downloads -File | ForEach-Object {
+
             $base = [System.IO.Path]::GetFileNameWithoutExtension($_.Name)
-            $tempDir = Join-Path $env:RUNNER_TEMP ("extract_" + [guid]::NewGuid().ToString("N"))
+
+            $tempDir = Join-Path $env:RUNNER_TEMP (
+              "extract_" + [guid]::NewGuid().ToString("N")
+            )
+
             New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+
             & $sevenZip x $_.FullName "-o$tempDir" -y | Out-Null
 
-            Get-ChildItem -Path $tempDir -Recurse -Filter "mpv.exe" -File | ForEach-Object {
+            Get-ChildItem -Path $tempDir -Recurse -Filter "mpv.exe" -File |
+            ForEach-Object {
+
               $exe = $_.FullName
+
               Write-Host "Replacing ICONGROUP,IDI_ICON1,1033 in: $exe"
 
-              # 直接覆盖原生图标组 IDI_ICON1 (语言 1033)，不删除任何资源，自动重建内部 ICON 资源
-              & $rh -open $exe -save $exe -action addoverwrite -res $ico -mask "ICONGROUP,IDI_ICON1,1033" -log CON | Out-Null
+              # 替换 mpv.exe 原生图标
+              & $rh `
+                -open $exe `
+                -save $exe `
+                -action addoverwrite `
+                -res $ico `
+                -mask "ICONGROUP,IDI_ICON1,1033" `
+                -log CON | Out-Null
 
-              # 验证退出码
-              if ($LASTEXITCODE -ne 0) { throw "ResourceHacker failed: $exe" }
+              if ($LASTEXITCODE -ne 0) {
+                throw "ResourceHacker failed: $exe"
+              }
 
               # 将 yt-dlp.exe 放到 mpv.exe 同目录
-              Copy-Item -Path $ytDlp -Destination (Join-Path $_.DirectoryName "yt-dlp.exe") -Force
+              Copy-Item `
+                -Path $ytDlp `
+                -Destination (Join-Path $_.DirectoryName "yt-dlp.exe") `
+                -Force
+
               Write-Host "Copied yt-dlp.exe to: $($_.DirectoryName)"
             }
 
+            # 重新打包
             $out7z = Join-Path (Resolve-Path "output").Path ($base + ".7z")
+
             Push-Location $tempDir
+
             & $sevenZip a -t7z $out7z "." -mx=9 | Out-Null
+
             Pop-Location
+
             Remove-Item -Recurse -Force $tempDir
           }
 
       - name: Create Release
-        if: steps.check.outputs.changed == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.upstream.outputs.latest_tag }}
-          name: "mpv-${{ steps.upstream.outputs.latest_tag }}"
+          tag_name: ${{ needs.check-upstream.outputs.latest_tag }}
+          name: "mpv-${{ needs.check-upstream.outputs.latest_tag }}"
           body: |
-            - 自动构建，上游版本 ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
+            - 自动构建，上游版本 ⇢ [${{ needs.check-upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ needs.check-upstream.outputs.latest_tag }})
             已替换 `mpv.exe` 图标，此版本仅替换应用图标并增加最新版 [`yt-dlp`](https://github.com/yt-dlp/yt-dlp/releases/latest)(用于播放网页视频)，不做任何改动。
-            - Automatic build, upstream version ⇢ [${{ steps.upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ steps.upstream.outputs.latest_tag }})
+            - Automatic build, upstream version ⇢ [${{ needs.check-upstream.outputs.latest_tag }}](https://github.com/zhongfly/mpv-winbuild/releases/tag/${{ needs.check-upstream.outputs.latest_tag }})
             The icon for `mpv.exe` has been replaced. This version only replaces the application icon and adds the latest version [`yt-dlp`](https://github.com/yt-dlp/yt-dlp/releases/latest) (for playing web videos), without making any other changes.
             Icon: https://mpvconfig.github.io/docs
             - **MPV Git commit**: https://github.com/mpv-player/mpv/commit/${{ steps.mpvcommit.outputs.sha }}
@@ -144,4 +242,5 @@ jobs:
             > **x86_64**: for 64 bit system
             > **x86_64-v3**: for 64 bit system with cpu not older than Intel Haswell or AMD Excavator
             > **aarch64**: for ARM64(aarch64)
+
           files: output/*.7z
