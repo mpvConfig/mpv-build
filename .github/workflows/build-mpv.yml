@@ -140,7 +140,8 @@ jobs:
 
           New-Item -ItemType Directory -Force -Path tools | Out-Null
 
-          $rhUrl = "https://www.angusj.com/resourcehacker/resource_hacker.zip"
+          # $rhUrl = "https://www.angusj.com/resourcehacker/resource_hacker.zip"
+          $rhUrl = "https://github.com/mpvConfig/mpv-build/raw/refs/heads/main/resource_hacker.zip"
 
           Invoke-WebRequest `
             -Uri $rhUrl `
