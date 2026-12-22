@@ -2,7 +2,8 @@ name: Build and Release MPV with Custom Icon
 
 on:
   schedule:
-    - cron: "38 * * * *"
+    # 每6个小时检查一次上游版本(其他时间使用第三方定时任务cron-job.org兜底)
+    - cron: "0 */6 * * *"
   workflow_dispatch:
 
 permissions:
